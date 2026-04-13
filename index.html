@@ -423,6 +423,7 @@ select option{background:#fff;color:var(--text)}
     <div class="tr">
       <span class="t-clock" id="clock">--:--:--</span>
       <span class="queue-pill" id="queue-pill">⟳ <span id="queue-count">0</span> pending</span>
+      <span class="queue-pill" id="pull-pill" style="background:var(--sky-soft);color:var(--sky);border-color:#7dd3fc;display:none">⬇ Loading...</span>
       <div class="t-user">
         <div class="t-avatar" id="userAvatar">?</div>
         <div><div class="t-uname" id="userName">User</div><div class="t-role" id="userRole">-</div></div>
@@ -824,16 +825,18 @@ select option{background:#fff;color:var(--text)}
             <span class="page-creator">✦ Created by Rozi PLC</span>
           </div>
           <div class="ph-right">
-            <button class="btn btn-blue btn-sm" onclick="syncAllNow()" type="button">⬆ Sync All Now</button>
+            <button class="btn btn-sky btn-sm" onclick="pullFromSheets()" type="button">⬇ Pull from Sheets</button>
+            <button class="btn btn-blue btn-sm" onclick="syncAllNow()" type="button">⬆ Push All to Sheets</button>
             <button class="btn btn-ghost btn-sm" onclick="clearSyncQueue()" type="button">🗑 Clear Queue</button>
           </div>
         </div>
         <!-- Connection Status -->
         <div class="kpi-grid" style="grid-template-columns:repeat(auto-fill,minmax(160px,1fr))">
           <div class="kpi k-blue"><div class="kpi-lbl">CONNECTION</div><div class="kpi-val" id="syn-conn">—</div><div class="kpi-sub" id="syn-conn-sub">Checking...</div></div>
-          <div class="kpi k-amber"><div class="kpi-lbl">PENDING QUEUE</div><div class="kpi-val" id="syn-queue">0</div><div class="kpi-sub">Records to sync</div></div>
-          <div class="kpi k-green"><div class="kpi-lbl">SYNCED</div><div class="kpi-val" id="syn-synced">0</div><div class="kpi-sub">Records synced</div></div>
+          <div class="kpi k-amber"><div class="kpi-lbl">PENDING QUEUE</div><div class="kpi-val" id="syn-queue">0</div><div class="kpi-sub">Records to push</div></div>
+          <div class="kpi k-green"><div class="kpi-lbl">PUSHED</div><div class="kpi-val" id="syn-synced">0</div><div class="kpi-sub">Records sent to Sheets</div></div>
           <div class="kpi k-red"><div class="kpi-lbl">FAILED</div><div class="kpi-val" id="syn-failed">0</div><div class="kpi-sub">Sync errors</div></div>
+          <div class="kpi k-sky"><div class="kpi-lbl">LAST PULL</div><div class="kpi-val" style="font-size:16px;margin-top:4px" id="syn-last-pull">Never</div><div class="kpi-sub">From Google Sheets</div></div>
         </div>
         <!-- Sync Log -->
         <div class="card">
@@ -995,7 +998,7 @@ var isOnline=navigator.onLine;
 var usersUnlocked=false;
 
 /* ══════════ ONLINE/OFFLINE DETECTION ══════════ */
-window.addEventListener('online',function(){isOnline=true;updateNetworkUI();autoSyncQueue();toast('Back online! Syncing queue...','suc');});
+window.addEventListener('online',function(){isOnline=true;updateNetworkUI();autoSyncQueue();pullFromSheets(true);toast('Back online! Syncing...','suc');});
 window.addEventListener('offline',function(){isOnline=false;updateNetworkUI();toast('Offline — data saved locally','wrn');});
 
 function updateNetworkUI(){
@@ -1019,6 +1022,87 @@ function enqueueSync(type,data){
   localStorage.setItem(SK.SYNC_QUEUE,JSON.stringify(syncQueue));
   updateNetworkUI();updateSyncPage();
   if(isOnline&&sheetsUrl)autoSyncQueue();
+}
+
+/* ══════════ PULL FROM GOOGLE SHEETS ══════════ */
+var LAST_PULL_KEY='mo02_last_pull';
+
+function pullFromSheets(silent){
+  if(!sheetsUrl){
+    if(!silent)toast('Setup Google Sheets URL in User Management first','wrn');
+    return;
+  }
+  if(!isOnline){
+    if(!silent)toast('No internet connection — cannot pull data','wrn');
+    return;
+  }
+  var pill=document.getElementById('pull-pill');
+  if(pill)pill.style.display='inline-flex';
+  if(!silent)toast('Pulling latest data from Google Sheets...','inf');
+
+  fetch(sheetsUrl+'?action=all&t='+Date.now())
+    .then(function(r){return r.json();})
+    .then(function(data){
+      if(data.error){throw new Error(data.error);}
+      var newRec=0,newFind=0;
+
+      // Merge MO02 records
+      if(data.records&&Array.isArray(data.records)){
+        var existIds=new Set(records.map(function(r){return String(r.id);}));
+        data.records.forEach(function(r){
+          if(r.id&&!existIds.has(String(r.id))){
+            records.push(r);newRec++;
+          } else if(r.id){
+            // Update existing record with sheet version
+            var idx=records.findIndex(function(x){return String(x.id)===String(r.id);});
+            if(idx>=0)records[idx]=Object.assign({},records[idx],r);
+          }
+        });
+        // Sort newest first
+        records.sort(function(a,b){return (b.timestamp||'').localeCompare(a.timestamp||'');});
+        localStorage.setItem(SK.RECORDS,JSON.stringify(records));
+      }
+
+      // Merge Findings
+      if(data.findings&&Array.isArray(data.findings)){
+        var existFIds=new Set(findings.map(function(f){return String(f.id);}));
+        data.findings.forEach(function(f){
+          if(f.id&&!existFIds.has(String(f.id))){
+            findings.push(f);newFind++;
+          } else if(f.id){
+            var idx=findings.findIndex(function(x){return String(x.id)===String(f.id);});
+            if(idx>=0)findings[idx]=Object.assign({},findings[idx],f);
+          }
+        });
+        findings.sort(function(a,b){return (b.created_at||b.finding_date||'').localeCompare(a.created_at||a.finding_date||'');});
+        localStorage.setItem(SK.FINDINGS,JSON.stringify(findings));
+      }
+
+      var now=new Date().toLocaleTimeString('en-GB',{hour12:false});
+      localStorage.setItem(LAST_PULL_KEY,now);
+      setT('syn-last-pull',now);
+
+      updateStats();populateTagSelects();populateMonthFilter();
+      // Refresh current view
+      var activeView=document.querySelector('.view.active');
+      if(activeView){
+        var vid=activeView.id.replace('view-','');
+        if(vid==='dashboard')renderDashboard();
+        if(vid==='data')filterData();
+        if(vid==='finding'){renderFindings();populateFindingMonthFilter();}
+      }
+      if(pill)pill.style.display='none';
+      if(!silent){
+        if(newRec+newFind>0)toast('Pulled! +'+newRec+' MO02, +'+newFind+' findings from Sheets ✓','suc');
+        else toast('Already up to date ✓','suc');
+      }
+      addSyncLog('pull',(newRec+newFind),'Success','+'+newRec+' MO02, +'+newFind+' findings');
+    })
+    .catch(function(err){
+      if(pill)pill.style.display='none';
+      if(!silent)toast('Pull failed: '+err.message,'err');
+      addSyncLog('pull','0','Failed',err.message);
+    });
 }
 
 function autoSyncQueue(){
@@ -1158,6 +1242,8 @@ function doLogin(){
   renderDashboard();
   toast('Welcome, '+(found.name||found.username)+' 👋','suc');
   err.textContent='';
+  // Auto-pull latest data from Sheets on login
+  setTimeout(function(){pullFromSheets(true);},1500);
 }
 function doLogout(){
   if(!currentUser)return;
@@ -1180,7 +1266,9 @@ function setupAppForUser(u){
 (function checkSession(){
   var s=localStorage.getItem(SK.SESSION);
   if(s){try{var ses=JSON.parse(s);var found=getUsers().find(function(u){return u.username===ses.username&&u.active!==false;});
-    if(found){currentUser=found;document.getElementById('login-screen').style.display='none';document.getElementById('app').classList.add('active');setupAppForUser(found);renderDashboard();}
+    if(found){currentUser=found;document.getElementById('login-screen').style.display='none';document.getElementById('app').classList.add('active');setupAppForUser(found);renderDashboard();
+      setTimeout(function(){pullFromSheets(true);},1500);
+    }
   }catch(e){}}
 })();
 
@@ -1707,8 +1795,12 @@ document.addEventListener('DOMContentLoaded',function(){
 /* ══════════ INIT ══════════ */
 document.getElementById('f-tgl_pelaksanaan').value=getCurrentDateTimeLocal();
 updateStats();updateNetworkUI();
-// Auto-sync every 2 minutes when online
+// Auto-push every 2 minutes
 setInterval(function(){if(isOnline&&sheetsUrl&&syncQueue.length>0)autoSyncQueue();},120000);
+// Auto-pull every 5 minutes (keeps all devices in sync)
+setInterval(function(){if(isOnline&&sheetsUrl&&currentUser)pullFromSheets(true);},300000);
+// Restore last pull time display
+var lp=localStorage.getItem(LAST_PULL_KEY);if(lp)setT('syn-last-pull',lp);
 </script>
 </body>
 </html>
